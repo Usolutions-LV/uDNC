@@ -25,6 +25,7 @@ class Profile:
     rts: bool = True
     xon: int = 17
     xoff: int = 19
+    adapter_xonxoff: bool = True     # the adapter chip stops on XOFF itself (DC1/DC3 only)
     # transmit
     eol: str = r"\13\10"
     wait_xon: bool = True            # only acts with SOFTWARE or BOTH flow control

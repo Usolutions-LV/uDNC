@@ -88,7 +88,49 @@ class Machine:
         self.closed = True
 
 
+class Wire(Machine):
+    """Bytes leave at line speed, XOFF reaches the program only after the adapter's latency."""
+
+    def __init__(self, cps, latency, every=60):
+        super().__init__(hold=0)
+        self.software = False
+        self.cps, self.latency, self.every = cps, latency, every
+        self.free_at = 0.0
+        self.times = []            # moment each byte is complete on the wire
+        self.events = []           # (arrives at the program, byte, emitted)
+        self.overshoot = []
+        self.next_hold = every
+
+    @property
+    def out_waiting(self):
+        return 0                   # a USB adapter swallows everything at once
+
+    def write(self, data):
+        now = time.monotonic()
+        for byte in data:
+            self.free_at = max(now, self.free_at) + 1 / self.cps
+            self.times.append(self.free_at)
+            self.got.append(byte)
+        if len(self.got) >= self.next_hold:
+            emitted = self.times[self.next_hold - 1]
+            self.events.append((emitted + self.latency, 19, emitted))
+            self.events.append((emitted + 0.05, 17, None))
+            self.next_hold = len(self.got) + self.every
+        return len(data)
+
+    @property
+    def in_waiting(self):
+        now = time.monotonic()
+        while self.events and self.events[0][0] <= now:
+            _, byte, emitted = self.events.pop(0)
+            self.inbox.append(byte)
+            if byte == 19:
+                self.overshoot.append(sum(t > emitted for t in self.times))
+        return len(self.inbox)
+
+
 def quick(**kwargs):
+    kwargs.setdefault("adapter_xonxoff", False)
     kwargs.setdefault("baudrate", 10 ** 8)     # no pacing in tests
     kwargs.setdefault("wait_xon", False)
     return Profile(**kwargs)
@@ -126,6 +168,32 @@ class SendTests(Base):
         self.assertEqual(job.state, "done", job.message)
         self.assertGreater(machine.holds, 50)
         self.assertEqual(bytes(machine.got), stripped(PROGRAM * 50))
+
+    def test_fanuc_xoff_overshoot(self):
+        self.file.write_bytes(b"G01X1.234Y5.678\r\n" * 40)
+        p = Profile(flow="SOFTWARE", baudrate=4800, databits=7, parity="EVEN", stopbits=2,
+                    wait_xon=False, adapter_xonxoff=False)
+        machine = Wire(cps=4800 / 11, latency=0.004)
+        job = Sender(p, str(self.file), port_factory=lambda _: machine)
+        job.run()
+        self.assertEqual(job.state, "done", job.message)
+        self.assertGreater(len(machine.overshoot), 5)
+        self.assertLessEqual(max(machine.overshoot), 6)
+
+    def test_adapter_flow_keeps_port_open_until_stop(self):
+        machine = Machine(hold=0, incoming=b"\x11")
+        machine.software = True
+        job = Sender(quick(flow="SOFTWARE", wait_xon=True, adapter_xonxoff=True), str(self.file),
+                     port_factory=lambda _: machine)
+        job.start()
+        time.sleep(0.4)
+        self.assertEqual(job.state, "holding", job.message)
+        self.assertTrue(machine.xonxoff)
+        self.assertFalse(machine.closed)
+        self.assertEqual(bytes(machine.got), stripped(PROGRAM))
+        job.stop()
+        job.thread.join(2)
+        self.assertTrue(machine.closed)
 
     def test_waits_for_first_xon(self):
         machine = Machine(hold=0, incoming=b"\x11")
@@ -259,7 +327,7 @@ class BigFileTest(unittest.TestCase):
                 expected.update(line.rstrip(b"\r\n").translate(None, b" \t\0") + b"\r\n")
         machine = Hashing()
         job = Sender(quick(baudrate=10 ** 10), path, port_factory=lambda p: machine)
-        job.CHUNK, job.window, job.credit = 4096, 8192, 8192.0
+        job.chunk, job.window, job.credit = 4096, 8192, 8192.0
         tracemalloc.start()
         began = time.monotonic()
         job.run()

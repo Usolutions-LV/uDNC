@@ -19,8 +19,13 @@ class LinkError(Exception):
     pass
 
 
+def adapter_flow(p):
+    """True when XON/XOFF is left to the driver and the adapter chip."""
+    return p.flow in ("SOFTWARE", "BOTH") and p.adapter_xonxoff and (p.xon, p.xoff) == (17, 19)
+
+
 def open_port(p):
-    """Open the port of a profile. XON/XOFF is handled by us, RTS/CTS by the driver and by us."""
+    """Open the port of a profile. The sender turns adapter XON/XOFF on after the start XON."""
     port = serial.Serial()
     port.port = p.port
     port.baudrate = p.baudrate

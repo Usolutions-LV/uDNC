@@ -7,7 +7,7 @@ is dropped; sending resumes at the same byte.
 import os
 import time
 
-from .link import Job, LinkError
+from .link import Job, LinkError, adapter_flow
 from .profiles import unescape
 
 
@@ -67,10 +67,12 @@ class Sender(Job):
         self.consumed = 0
         self.paused_by_xoff = False
         self.paused_seconds = 0.0
+        self.stuck_since = None
         self.software = profile.flow in ("SOFTWARE", "BOTH")
         self.hardware = profile.flow in ("HARDWARE", "BOTH")
-        # XON/XOFF has to take effect quickly, so keep less data in flight
-        self.window = 16 if self.software else self.WINDOW
+        self.adapter = adapter_flow(profile)
+        # A Fanuc takes only about 10 characters after XOFF, so keep next to nothing in flight
+        self.chunk, self.window = (1, 2) if self.software else (self.CHUNK, self.WINDOW)
         bits = 1 + profile.databits + (profile.parity != "NONE") + profile.stopbits
         self.cps = profile.baudrate / bits
         self.credit = float(self.window)
@@ -125,8 +127,10 @@ class Sender(Job):
         while sent < len(data):
             self.check_stop()
             self.wait_for_flow()
-            size = 1 if self.p.char_delay_ms else min(self.CHUNK, len(data) - sent)
-            if self.allowance() < size or self.port.out_waiting > self.window:
+            size = 1 if self.p.char_delay_ms else min(self.chunk, len(data) - sent)
+            queued = self.port.out_waiting
+            self.watch_adapter(queued)
+            if self.allowance() < size or queued > self.window:
                 time.sleep(0.001)
                 continue
             written = self.port.write(data[sent:sent + size])
@@ -136,6 +140,23 @@ class Sender(Job):
             self.bytes_done += written
             if self.p.char_delay_ms:
                 time.sleep(self.p.char_delay_ms / 1000)
+
+    def watch_adapter(self, queued):
+        """With XON/XOFF in the adapter we never see XOFF, only a queue that stops moving."""
+        if not self.adapter:
+            return
+        now = time.monotonic()
+        if queued <= self.window:
+            self.stuck_since = None
+            if self.state == "paused":
+                self.state = "running"
+            return
+        self.stuck_since = self.stuck_since or now
+        if now - self.stuck_since > 0.5:
+            self.state = "paused"
+        if self.p.handshake_timeout_s and now - self.stuck_since > self.p.handshake_timeout_s:
+            raise LinkError(f"Станок не разрешает передачу {self.p.handshake_timeout_s} с "
+                            f"(строка {self.line_no}). Передача прервана.")
 
     # ---- the job ------------------------------------------------------
     def wait_for_start(self):
@@ -151,15 +172,22 @@ class Sender(Job):
 
     def drain(self):
         """Do not close the port while the last bytes are still waiting for the machine."""
-        while self.port.out_waiting:
+        settle = self.WINDOW / self.cps + 0.05
+        quiet_since = time.monotonic()
+        while self.port.out_waiting or time.monotonic() - quiet_since < settle:
             self.check_stop()
-            self.wait_for_flow()
+            if self.port.out_waiting or self.held():
+                self.wait_for_flow()
+                quiet_since = time.monotonic()
             time.sleep(0.005)
         self.port.flush()
-        time.sleep(self.window / self.cps)
 
     def transfer(self):
+        if self.adapter:
+            self.port.xonxoff = False        # we must see the start XON ourselves
         self.wait_for_start()
+        if self.adapter:
+            self.port.xonxoff = True
         self.state, self.clock = "running", time.monotonic()
         if self.p.send_at_start:
             self.put(unescape(self.p.send_at_start))
@@ -181,6 +209,17 @@ class Sender(Job):
         self.drain()
         self.consumed = self.size
         self.message = f"Передано строк до {self.line_no}, {self.bytes_done} байт"
+        if self.adapter:
+            self.hold_open()
+
+    def hold_open(self):
+        """The adapter may still hold the end of the program while the machine says XOFF,
+        and nobody can ask it. Closing the port would lose it, so the operator closes."""
+        self.state = "holding"
+        self.message = ("Всё отдано в адаптер. Когда стойка дочитает программу, нажмите СТОП, "
+                        "чтобы закрыть порт.")
+        while not self._stop.wait(0.05):
+            self.port.out_waiting            # raises if the adapter was pulled out
 
     @property
     def progress(self):

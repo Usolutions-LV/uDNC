@@ -15,7 +15,8 @@ from .transfer import Sender
 
 STATES = {"idle": "Готов", "opening": "Открываю порт", "waiting_xon": "Жду XON от станка",
           "running": "Идёт передача", "paused": "Станок держит поток", "done": "Готово",
-          "stopped": "Остановлено", "error": "ОШИБКА"}
+          "stopped": "Остановлено", "error": "ОШИБКА",
+          "holding": "Передано, порт открыт"}
 
 # field -> (tab, label, choices or None)
 FORM = {
@@ -26,6 +27,7 @@ FORM = {
     "flow": ("Порт", "Управление потоком", list(profiles.FLOW)),
     "dtr": ("Порт", "DTR включён", None), "rts": ("Порт", "RTS включён (без RTS/CTS)", None),
     "xon": ("Порт", "Код XON", None), "xoff": ("Порт", "Код XOFF", None),
+    "adapter_xonxoff": ("Порт", "XON/XOFF обрабатывает адаптер (для Fanuc)", None),
     "eol": ("Передача", r"Конец блока (\13\10)", None),
     "wait_xon": ("Передача", "Ждать XON перед стартом (только XON/XOFF)", None),
     "start_trigger": ("Передача", "Начинать со строки, содержащей", None),
