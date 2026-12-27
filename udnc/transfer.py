@@ -71,12 +71,18 @@ class Sender(Job):
         self.software = profile.flow in ("SOFTWARE", "BOTH")
         self.hardware = profile.flow in ("HARDWARE", "BOTH")
         self.adapter = adapter_flow(profile)
-        # A Fanuc takes only about 10 characters after XOFF, so keep next to nothing in flight
-        self.chunk, self.window = (1, 2) if self.software else (self.CHUNK, self.WINDOW)
         bits = 1 + profile.databits + (profile.parity != "NONE") + profile.stopbits
         self.cps = profile.baudrate / bits
+        # A sleep lasts about 2 ms, so the window has to cover that much of the line. A Fanuc takes
+        # only about 10 characters after XOFF, so with XON/XOFF keep it as small as that allows.
+        per_sleep = int(self.cps * 0.0025)
+        if not self.software:
+            self.chunk, self.window = self.CHUNK, max(self.WINDOW, per_sleep)
+        else:
+            self.window = max(8 if self.adapter else 2, per_sleep)
+            self.chunk = max(1, self.window // 2) if self.window > 2 else 1
         self.credit = float(self.window)
-        self.clock = time.monotonic()
+        self.clock = time.perf_counter()
 
     # ---- flow control -------------------------------------------------
     def read_flow(self):
@@ -104,20 +110,20 @@ class Sender(Job):
         """Block while the machine holds us off."""
         if not self.held():
             return
-        since = time.monotonic()
+        since = time.perf_counter()
         self.state = "paused"
         while self.held():
             self.check_stop()
-            if self.p.handshake_timeout_s and time.monotonic() - since > self.p.handshake_timeout_s:
+            if self.p.handshake_timeout_s and time.perf_counter() - since > self.p.handshake_timeout_s:
                 raise LinkError(f"Станок не разрешает передачу {self.p.handshake_timeout_s} с "
                                 f"(строка {self.line_no}). Передача прервана.")
             time.sleep(0.002)
-        self.paused_seconds += time.monotonic() - since
+        self.paused_seconds += time.perf_counter() - since
         self.state = "running"
-        self.clock = time.monotonic()
+        self.clock = time.perf_counter()
 
     def allowance(self):
-        now = time.monotonic()
+        now = time.perf_counter()
         self.credit = min(self.window, self.credit + (now - self.clock) * self.cps)
         self.clock = now
         return int(self.credit)
@@ -145,7 +151,7 @@ class Sender(Job):
         """With XON/XOFF in the adapter we never see XOFF, only a queue that stops moving."""
         if not self.adapter:
             return
-        now = time.monotonic()
+        now = time.perf_counter()
         if queued <= self.window:
             self.stuck_since = None
             if self.state == "paused":
@@ -173,12 +179,12 @@ class Sender(Job):
     def drain(self):
         """Do not close the port while the last bytes are still waiting for the machine."""
         settle = self.WINDOW / self.cps + 0.05
-        quiet_since = time.monotonic()
-        while self.port.out_waiting or time.monotonic() - quiet_since < settle:
+        quiet_since = time.perf_counter()
+        while self.port.out_waiting or time.perf_counter() - quiet_since < settle:
             self.check_stop()
             if self.port.out_waiting or self.held():
                 self.wait_for_flow()
-                quiet_since = time.monotonic()
+                quiet_since = time.perf_counter()
             time.sleep(0.005)
         self.port.flush()
 
@@ -188,7 +194,7 @@ class Sender(Job):
         self.wait_for_start()
         if self.adapter:
             self.port.xonxoff = True
-        self.state, self.clock = "running", time.monotonic()
+        self.state, self.clock = "running", time.perf_counter()
         if self.p.send_at_start:
             self.put(unescape(self.p.send_at_start))
         if self.preamble:

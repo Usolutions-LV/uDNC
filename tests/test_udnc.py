@@ -41,11 +41,11 @@ class Machine:
     # pyserial surface
     @property
     def cts(self):
-        return time.monotonic() >= self.cts_until
+        return time.perf_counter() >= self.cts_until
 
     @property
     def in_waiting(self):
-        if self.software and self.xoff_until and time.monotonic() >= self.xoff_until:
+        if self.software and self.xoff_until and time.perf_counter() >= self.xoff_until:
             self.inbox.append(17)
             self.xoff_until = 0.0
         if self.outbox:
@@ -70,9 +70,9 @@ class Machine:
             if self.software:
                 if not self.xoff_until:
                     self.inbox.append(19)
-                    self.xoff_until = time.monotonic() + 0.004
+                    self.xoff_until = time.perf_counter() + 0.004
             else:
-                self.cts_until = time.monotonic() + 0.004
+                self.cts_until = time.perf_counter() + 0.004
         return len(data)
 
     def flush(self):
@@ -106,7 +106,7 @@ class Wire(Machine):
         return 0                   # a USB adapter swallows everything at once
 
     def write(self, data):
-        now = time.monotonic()
+        now = time.perf_counter()
         for byte in data:
             self.free_at = max(now, self.free_at) + 1 / self.cps
             self.times.append(self.free_at)
@@ -120,7 +120,7 @@ class Wire(Machine):
 
     @property
     def in_waiting(self):
-        now = time.monotonic()
+        now = time.perf_counter()
         while self.events and self.events[0][0] <= now:
             _, byte, emitted = self.events.pop(0)
             self.inbox.append(byte)
@@ -168,6 +168,14 @@ class SendTests(Base):
         self.assertEqual(job.state, "done", job.message)
         self.assertGreater(machine.holds, 50)
         self.assertEqual(bytes(machine.got), stripped(PROGRAM * 50))
+
+    def test_small_window_still_fills_the_line(self):
+        self.file.write_bytes(b"X1.234\r\n" * 120)
+        for baud, seconds in ((9600, 1.0), (38400, 0.25)):
+            began = time.perf_counter()
+            self.send(quick(baudrate=baud, flow="SOFTWARE"), Machine(hold=0))
+            took = time.perf_counter() - began
+            self.assertTrue(seconds * 0.85 < took < seconds * 1.35 + 0.1, (baud, took))
 
     def test_fanuc_xoff_overshoot(self):
         self.file.write_bytes(b"G01X1.234Y5.678\r\n" * 40)
@@ -234,10 +242,10 @@ class SendTests(Base):
 
     def test_pacing_follows_baud_rate(self):
         self.file.write_bytes(b"X1.234\r\n" * 120)      # 960 bytes is one second at 9600 8N1
-        began = time.monotonic()
+        began = time.perf_counter()
         job = self.send(quick(baudrate=9600), Machine(hold=0))
         self.assertEqual(job.state, "done")
-        self.assertTrue(0.85 < time.monotonic() - began < 1.3, time.monotonic() - began)
+        self.assertTrue(0.85 < time.perf_counter() - began < 1.3, time.perf_counter() - began)
 
 
 class RestartTests(Base):
@@ -329,10 +337,10 @@ class BigFileTest(unittest.TestCase):
         job = Sender(quick(baudrate=10 ** 10), path, port_factory=lambda p: machine)
         job.chunk, job.window, job.credit = 4096, 8192, 8192.0
         tracemalloc.start()
-        began = time.monotonic()
+        began = time.perf_counter()
         job.run()
         peak = tracemalloc.get_traced_memory()[1]
-        print(f"\n{job.line_no} lines, {machine.count} bytes, {time.monotonic() - began:.0f} s, "
+        print(f"\n{job.line_no} lines, {machine.count} bytes, {time.perf_counter() - began:.0f} s, "
               f"peak memory {peak / 1e6:.1f} MB, {machine.holds} holds")
         self.assertEqual(job.state, "done", job.message)
         self.assertEqual(machine.digest.hexdigest(), expected.hexdigest())
