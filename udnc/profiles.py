@@ -3,10 +3,12 @@ import configparser
 import json
 import os
 import re
+import sys
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 FLOW = ("NONE", "SOFTWARE", "HARDWARE", "BOTH")
+DEFAULT_PORT = "COM3" if sys.platform == "win32" else "/dev/ttyUSB0"
 PARITY = ("NONE", "EVEN", "ODD", "MARK", "SPACE")
 REMOVE = ("NONE", "ASCII0", "ASCII0TO31")
 
@@ -15,7 +17,7 @@ REMOVE = ("NONE", "ASCII0", "ASCII0TO31")
 class Profile:
     """Defaults are the working settings of the HW-Matsuura CIMCO profile."""
     name: str = "HW-Matsuura"
-    port: str = "COM3"
+    port: str = DEFAULT_PORT
     baudrate: int = 9600
     databits: int = 8
     parity: str = "NONE"
@@ -64,7 +66,11 @@ def unescape(text):
 
 
 def app_dir():
-    path = Path(os.environ.get("APPDATA", Path.home())) / "uDNC"
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or Path.home()
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    path = Path(base) / "uDNC"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -116,7 +122,9 @@ def import_mch(path):
 
     p = Profile()
     p.name = ini.get("INFO", "DESCRIPTION", fallback=Path(path).stem).strip()
-    p.port = text("COMPORT", p.port)
+    port = text("COMPORT", p.port)
+    # a Windows port name means nothing elsewhere
+    p.port = p.port if sys.platform != "win32" and port.upper().startswith("COM") else port
     p.baudrate = number("BAUDRATE", p.baudrate)
     p.databits = number("DATABITS", p.databits)
     p.stopbits = float(text("STOPBITS", "1") or 1)

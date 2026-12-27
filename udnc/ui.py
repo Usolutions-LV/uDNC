@@ -303,6 +303,8 @@ class Main(W.QMainWindow):
 
     def import_cimco(self):
         start = Path.home() / "AppData/Roaming/CIMCO 2022/CIMCOEdit/Machines"
+        if not start.is_dir():
+            start = Path.home()
         path, _ = W.QFileDialog.getOpenFileName(self, "Профиль станка CIMCO", str(start), "CIMCO (*.mch)")
         if not path:
             return
@@ -323,7 +325,7 @@ class Main(W.QMainWindow):
     # ---- jobs ---------------------------------------------------------
     def choose_program(self):
         path, _ = W.QFileDialog.getOpenFileName(self, "Программа", self.profile.send_dir,
-                                                "Программы (*.nc *.tap *.min *.txt *.ngc);;Все файлы (*)")
+                                                "Программы (*.nc *.NC *.tap *.TAP *.min *.MIN *.txt *.TXT *.ngc);;Все файлы (*)")
         return path
 
     def launch(self, job):

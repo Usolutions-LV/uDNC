@@ -10,6 +10,14 @@ Free for private use, for commercial use or rework contact with developers
 
     pyinstaller --noconfirm --windowed --onefile --name uDNC uDNC.pyw
 
+## Linux
+    ./install_linux.sh
+
+Скрипт создаёт `.venv`, ставит зависимости и добавляет uDNC в меню. Один раз дайте доступ к портам:
+`sudo usermod -aG dialout $USER` (в Arch группа `uucp`) и войдите заново. Порт адаптера обычно `/dev/ttyUSB0`,
+постоянные имена лежат в `/dev/serial/by-id/`. Настройки: `~/.config/uDNC`. Если окно не открывается и Qt
+пишет про плагин xcb: `sudo apt install libxcb-cursor0`.
+
 ## Что умеет
 - Drip feed и передача в память: RTS/CTS, XON/XOFF, оба или без квитирования. При остановке потока станком
   ничего не пропускается, файл читается по строкам и может быть любого размера.

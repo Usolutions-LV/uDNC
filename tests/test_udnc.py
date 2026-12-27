@@ -1,6 +1,8 @@
 """Run: python -m unittest discover -s tests"""
 import os
 import random
+import select
+import sys
 import tempfile
 import threading
 import time
@@ -246,6 +248,46 @@ class SendTests(Base):
         job = self.send(quick(baudrate=9600), Machine(hold=0))
         self.assertEqual(job.state, "done")
         self.assertTrue(0.85 < time.perf_counter() - began < 1.3, time.perf_counter() - began)
+
+
+@unittest.skipIf(sys.platform == "win32", "needs a Linux pseudo terminal")
+class LinuxPortTest(Base):
+    """The real open_port and pyserial, with a pseudo terminal in place of the machine."""
+
+    def test_send_through_pty_with_xoff(self):
+        import tty
+        master, slave = os.openpty()
+        tty.setraw(slave)
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.file.write_bytes(PROGRAM * 40)
+        expected = stripped(PROGRAM * 40)
+        for adapter in (True, False):
+            p = Profile(port=os.ttyname(slave), flow="SOFTWARE", baudrate=38400, wait_xon=True,
+                        adapter_xonxoff=adapter)
+            job = Sender(p, str(self.file))
+            got = bytearray()
+            job.start()
+            time.sleep(0.2)
+            os.write(master, b"\x11")
+            held, deadline = False, time.time() + 30
+            while len(got) < len(expected) and time.time() < deadline and job.state != "error":
+                if select.select([master], [], [], 0.1)[0]:
+                    got += os.read(master, 4096)
+                if not held and len(got) > 1000:
+                    held = True
+                    os.write(master, b"\x13")
+                    time.sleep(0.3)
+                    while select.select([master], [], [], 0)[0]:
+                        got += os.read(master, 4096)
+                    stopped_at = len(got)
+                    time.sleep(0.3)
+                    self.assertFalse(select.select([master], [], [], 0)[0], "sent while XOFF")
+                    self.assertLess(stopped_at, len(expected))
+                    os.write(master, b"\x11")
+            job.stop()
+            job.thread.join(5)
+            self.assertEqual(bytes(got), expected, (adapter, job.state, job.message))
 
 
 class RestartTests(Base):
