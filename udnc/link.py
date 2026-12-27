@@ -1,0 +1,116 @@
+"""What sending and receiving share: the port, the job status and the job thread."""
+import collections
+import ctypes
+import logging
+import sys
+import threading
+import time
+
+import serial
+
+log = logging.getLogger("udnc")
+
+
+class Stopped(Exception):
+    pass
+
+
+class LinkError(Exception):
+    pass
+
+
+def open_port(p):
+    """Open the port of a profile. XON/XOFF is handled by us, RTS/CTS by the driver and by us."""
+    port = serial.Serial()
+    port.port = p.port
+    port.baudrate = p.baudrate
+    port.bytesize = p.databits
+    port.parity = p.parity[0]
+    port.stopbits = p.stopbits
+    port.rtscts = p.flow in ("HARDWARE", "BOTH")
+    port.xonxoff = False
+    port.timeout = 0.05
+    port.write_timeout = None
+    port.dtr = p.dtr
+    if not port.rtscts:
+        port.rts = p.rts
+    port.open()
+    return port
+
+
+def keep_awake(on):
+    """Stop Windows from sleeping while a job runs (per thread)."""
+    if sys.platform == "win32":
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+
+
+class Job:
+    """Base of a transfer. The UI only reads the attributes, from its own thread."""
+
+    def __init__(self, profile, port_factory=open_port):
+        self.p = profile
+        self.port_factory = port_factory
+        self.port = None
+        self.state = "idle"            # opening, waiting_xon, running, paused, done, stopped, error
+        self.message = ""
+        self.line_no = 0
+        self.bytes_done = 0            # bytes put on the wire or taken from it
+        self.tail = collections.deque(maxlen=200)   # last lines, for the screen
+        self.cts = None
+        self.started = None
+        self._stop = threading.Event()
+        self.thread = None
+
+    def start(self):
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    @property
+    def active(self):
+        return self.state not in ("idle", "done", "stopped", "error")
+
+    def check_stop(self):
+        if self._stop.is_set():
+            raise Stopped()
+
+    def run(self):
+        self.state, self.started = "opening", time.monotonic()
+        keep_awake(True)
+        try:
+            self.port = self.port_factory(self.p)
+            log.info("%s opened: %s %s%s%g %s", self.p.port, self.p.baudrate, self.p.databits,
+                     self.p.parity[0], self.p.stopbits, self.p.flow)
+            self.transfer()
+            self.state = "done"
+        except Stopped:
+            self.state, self.message = "stopped", f"Остановлено на строке {self.line_no}"
+            self.abort_output()
+        except (serial.SerialException, OSError) as error:
+            self.state, self.message = "error", f"Связь с портом потеряна или порт занят: {error}"
+        except Exception as error:      # anything else must still be shown, never swallowed
+            self.state, self.message = "error", str(error)
+            self.abort_output()
+            log.exception("job failed")
+        finally:
+            if self.port is not None:
+                try:
+                    self.port.close()
+                except Exception:
+                    log.exception("close failed")
+            keep_awake(False)
+            log.info("%s: %s, line %s, %s bytes. %s", type(self).__name__, self.state,
+                     self.line_no, self.bytes_done, self.message)
+
+    def abort_output(self):
+        try:
+            if self.port is not None:
+                self.port.reset_output_buffer()
+        except Exception:
+            log.exception("reset_output_buffer failed")
+
+    def transfer(self):
+        raise NotImplementedError
