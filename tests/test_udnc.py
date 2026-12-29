@@ -250,6 +250,35 @@ class SendTests(Base):
         self.assertTrue(0.85 < time.perf_counter() - began < 1.3, time.perf_counter() - began)
 
 
+class MessageTest(Base):
+    def test_text_from_machine_is_kept(self):
+        machine = Machine(incoming=b"\x12UDNC TEST\r\nX 1.000\n\x13\x11END\x14", chunk=3)
+        job = self.send(quick(), machine)
+        self.assertEqual(job.state, "done", job.message)
+        self.assertEqual(bytes(machine.got), stripped(PROGRAM))
+        self.assertEqual([text for _, text in job.messages], ["UDNC TEST", "X 1.000", "END"])
+
+    def test_listens_after_the_program_until_stop(self):
+        machine = Machine(hold=0)
+        job = Sender(quick(listen_after=True), str(self.file), port_factory=lambda p: machine)
+        job.start()
+        self.wait(lambda: job.state == "holding")
+        self.assertFalse(machine.closed)
+        machine.outbox = b"LATE MESSAGE\r\n"
+        self.wait(lambda: job.heard == 1)
+        job.stop()
+        job.thread.join(3)
+        self.assertEqual(job.state, "done", job.message)
+        self.assertTrue(machine.closed)
+        self.assertEqual(job.messages[0][1], "LATE MESSAGE")
+
+    def wait(self, ready):
+        limit = time.perf_counter() + 3
+        while not ready():
+            self.assertLess(time.perf_counter(), limit)
+            time.sleep(0.01)
+
+
 @unittest.skipIf(sys.platform == "win32", "needs a Linux pseudo terminal")
 class LinuxPortTest(Base):
     """The real open_port and pyserial, with a pseudo terminal in place of the machine."""

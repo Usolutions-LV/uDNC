@@ -42,6 +42,7 @@ FORM = {
     "line_delay_ms": ("Передача", "Пауза перед строкой, мс", None),
     "char_delay_ms": ("Передача", "Пауза между символами, мс", None),
     "handshake_timeout_s": ("Передача", "Тайм-аут станка, с (0 = ждать)", None),
+    "listen_after": ("Передача", "Слушать станок после передачи (до СТОП)", None),
     "recv_remove": ("Приём", "Удалять символы", list(profiles.REMOVE)),
     "recv_omit_lines": ("Приём", "Пропускать строки с (через |)", None),
     "recv_omit_empty": ("Приём", "Не сохранять пустые строки", None),
@@ -245,13 +246,22 @@ class Main(W.QMainWindow):
         self.view.setReadOnly(True)
         self.view.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
 
+        self.inbox = W.QPlainTextEdit()
+        self.inbox.setReadOnly(True)
+        self.inbox.setFont(self.view.font())
+        self.inbox.setMaximumHeight(140)
+        self.inbox_title = W.QLabel("Сообщения станка")
+        self.heard = 0
+
         central = W.QWidget()
         layout = W.QVBoxLayout(central)
         layout.addLayout(top)
         layout.addWidget(self.summary)
         layout.addLayout(actions)
-        for widget in (self.state, self.bar, self.details, self.view):
+        for widget in (self.state, self.bar, self.details, self.view, self.inbox_title, self.inbox):
             layout.addWidget(widget)
+        self.inbox_title.hide()
+        self.inbox.hide()
         self.setCentralWidget(central)
         self.menuBar().addAction("О программе", lambda: W.QMessageBox.about(self, "uDNC", ABOUT.format(__version__)))
 
@@ -331,6 +341,10 @@ class Main(W.QMainWindow):
     def launch(self, job):
         self.job, self.last, self.speed, self.shown = job, None, 0.0, None
         self.view.clear()
+        self.heard = 0
+        self.inbox.clear()
+        self.inbox.hide()
+        self.inbox_title.hide()
         job.start()
         self.poll()
 
@@ -395,6 +409,12 @@ class Main(W.QMainWindow):
         else:
             self.bar.setRange(0, 0 if busy else 1000)
         self.details.setText(" · ".join(x for x in parts if x) + ("\n" + job.message if job.message else ""))
+        if job.heard != self.heard:
+            self.heard = job.heard
+            self.inbox.setPlainText("\n".join(f"{when}  {text}" for when, text in list(job.messages)))
+            self.inbox.verticalScrollBar().setValue(self.inbox.verticalScrollBar().maximum())
+            self.inbox_title.show()
+            self.inbox.show()
         tail = list(job.tail)
         newest = tail[-1] if tail else None
         if newest != self.shown:

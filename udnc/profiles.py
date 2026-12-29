@@ -44,6 +44,7 @@ class Profile:
     line_delay_ms: int = 0
     char_delay_ms: int = 0
     handshake_timeout_s: int = 0     # 0 = wait for the machine as long as it takes
+    listen_after: bool = False       # keep the port open after sending, until STOP
     # receive
     recv_remove: str = "NONE"
     recv_omit_lines: str = ""

@@ -94,6 +94,9 @@ class Job:
         self.bytes_done = 0            # bytes put on the wire or taken from it
         self.tail = collections.deque(maxlen=200)   # last lines, for the screen
         self.cts = None
+        self.messages = collections.deque(maxlen=500)   # (time, text) the machine sent on its own
+        self.heard = 0                 # messages so far, so the screen knows when to redraw
+        self._partial = bytearray()
         self.started = None
         self._stop = threading.Event()
         self.thread = None
@@ -132,6 +135,7 @@ class Job:
             self.abort_output()
             log.exception("job failed")
         finally:
+            self.end_message()
             if self.port is not None:
                 try:
                     self.port.close()
@@ -139,6 +143,25 @@ class Job:
                     log.exception("close failed")
             log.info("%s: %s, line %s, %s bytes. %s", type(self).__name__, self.state,
                      self.line_no, self.bytes_done, self.message)
+
+    def hear(self, data):
+        """Collect text from the machine, such as DPRNT output of the program."""
+        for byte in data:
+            byte &= 0x7F
+            if byte in (10, 13, 20):        # end of line, or DC4 closing the output
+                self.end_message()
+            elif 32 <= byte < 127:
+                self._partial.append(byte)
+                if len(self._partial) >= 200:
+                    self.end_message()
+
+    def end_message(self):
+        text = self._partial.decode("ascii").strip()
+        self._partial.clear()
+        if text:
+            self.messages.append((time.strftime("%H:%M:%S"), text))
+            self.heard += 1
+            log.info("machine: %s", text)
 
     def abort_output(self):
         try:

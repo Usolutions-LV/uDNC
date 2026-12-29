@@ -90,6 +90,7 @@ class Sender(Job):
         if not waiting:
             return
         data = self.port.read(waiting)
+        self.hear(data)
         if not self.software:
             return
         for byte in data:       # the last of XON/XOFF wins
@@ -172,8 +173,11 @@ class Sender(Job):
         while True:
             self.check_stop()
             waiting = self.port.in_waiting
-            if waiting and any(b & 0x7F == self.p.xon for b in self.port.read(waiting)):
-                return
+            if waiting:
+                data = self.port.read(waiting)
+                self.hear(data)
+                if any(b & 0x7F == self.p.xon for b in data):
+                    return
             time.sleep(0.01)
 
     def drain(self):
@@ -215,17 +219,18 @@ class Sender(Job):
         self.drain()
         self.consumed = self.size
         self.message = f"Передано строк до {self.line_no}, {self.bytes_done} байт"
-        if self.adapter:
+        if self.adapter or self.p.listen_after:
             self.hold_open()
 
     def hold_open(self):
         """The adapter may still hold the end of the program while the machine says XOFF,
-        and nobody can ask it. Closing the port would lose it, so the operator closes."""
+        and nobody can ask it. Closing the port would lose it, so the operator closes.
+        The same wait serves to hear what the program prints after it has all been sent."""
         self.state = "holding"
-        self.message = ("Всё отдано в адаптер. Когда стойка дочитает программу, нажмите СТОП, "
-                        "чтобы закрыть порт.")
+        self.message = ("Всё отдано. Порт открыт, сообщения станка принимаются. Когда стойка "
+                        "закончит, нажмите СТОП.")
         while not self._stop.wait(0.05):
-            self.port.out_waiting            # raises if the adapter was pulled out
+            self.read_flow()                 # raises if the adapter was pulled out
 
     @property
     def progress(self):
